@@ -23,7 +23,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Dart SDK (pinned; also used by CI)
 # renovate: datasource=dart-version depName=dart
-ARG DART_VERSION=3.12.2
+ARG DART_VERSION=3.14.5
 RUN case "$(uname -m)" in \
       x86_64) DART_ARCH=x64 ;; \
       aarch64) DART_ARCH=arm64 ;; \
