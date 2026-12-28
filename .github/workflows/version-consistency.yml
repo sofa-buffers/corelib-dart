@@ -19,6 +19,7 @@ concurrency:
 
 jobs:
   check-versions:
+    name: Check versions
     runs-on: ubuntu-latest
     # A hung step must fail fast and name itself: the account's Actions
     # concurrency is 20, and one wedged job is a slot everyone else waits on.
