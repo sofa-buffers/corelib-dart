@@ -26,6 +26,7 @@ concurrency:
 
 jobs:
   build:
+    name: Build
     runs-on: ubuntu-latest
     # A hung step must fail fast and name itself: the account's Actions
     # concurrency is 20, and one wedged job is a slot everyone else waits on.
@@ -56,6 +57,7 @@ jobs:
           path: doc/api
 
   deploy:
+    name: Deploy
     needs: build
     runs-on: ubuntu-latest
     # A hung step must fail fast and name itself: the account's Actions

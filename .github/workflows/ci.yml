@@ -34,6 +34,7 @@ jobs:
   # `dart format` is. When the formatter changes again this is one job to
   # re-run and one reformat commit, instead of an unsatisfiable matrix.
   format:
+    name: Lint
     runs-on: ubuntu-latest
     # A hung step must fail fast and name itself: the account's Actions
     # concurrency is 20, and one wedged job is a slot everyone else waits on.
@@ -73,7 +74,7 @@ jobs:
       fail-fast: false
       matrix:
         sdk: ["3.8", "3.9", "3.10", "3.11", stable]
-    name: build & test (Dart ${{ matrix.sdk }})
+    name: Test (Dart ${{ matrix.sdk }})
     steps:
       - uses: actions/checkout@v7
 
@@ -135,6 +136,7 @@ jobs:
           build/person
 
   coverage:
+    name: Coverage
     runs-on: ubuntu-latest
     # Deliberately NOT `needs: build-test`. This job answers a different
     # question -- how much of the library the suite reaches -- and runs its own
