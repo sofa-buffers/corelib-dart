@@ -1,6 +1,7 @@
 @TestOn('vm')
 library;
 
+// ignore: deprecated_member_use
 import 'dart:mirrors';
 import 'dart:typed_data';
 
