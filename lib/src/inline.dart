@@ -90,9 +90,10 @@ final class InlineInt64Array {
 
 /// A destination for an **fp32 array** field.
 ///
-/// [storage] holds the raw 32-bit patterns, so a signaling or payload NaN
-/// survives bit-for-bit (§4.6) — as long as it is read back through a typed
-/// list, not widened element by element into a Dart `double`.
+/// [storage] holds the 32-bit patterns as received, those of a NaN included, for
+/// a reader that goes through a typed list rather than widening each element
+/// into a Dart `double`. The encoder writes any of them as the canonical NaN
+/// (§4.6).
 final class InlineFloat32Array {
   /// Storage for [capacity] elements, empty.
   InlineFloat32Array(int capacity) : _storage = Float32List(capacity);

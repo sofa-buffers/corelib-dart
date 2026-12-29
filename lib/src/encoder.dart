@@ -1,5 +1,6 @@
 import 'dart:typed_data';
 
+import 'float_stage.dart';
 import 'inline.dart' show InlineBytes, InlineInt64Array, InlineString;
 import 'utf8.dart';
 import 'wire.dart';
@@ -482,7 +483,16 @@ class Encoder {
 
   /// Writes 4 float bytes little-endian straight into the buffer when there is
   /// room, else via the scratch slow path (tiny streaming buffer).
+  ///
+  /// Every NaN goes out as the canonical one (CORELIB_PLAN §4.6), and so it does
+  /// in [_putFloat64]. The test is `v != v`: Dart has no fast-math mode that
+  /// could drop it, and reading the bits of a `double` as an integer takes a
+  /// store and a load through memory, where this is one compare in a register.
   void _putFloat32(double v) {
+    if (v != v) {
+      _putUint32(fp32NanBits);
+      return;
+    }
     if (_pos + 4 <= _buf.length) {
       _bufData.setFloat32(_pos, v, Endian.little);
       _pos += 4;
@@ -492,8 +502,8 @@ class Encoder {
     }
   }
 
-  /// Writes 4 raw little-endian bytes of a 32-bit bit pattern with no float
-  /// interpretation — the bit-exact fp32 primitive (§4.6: never normalize).
+  /// Writes a 32-bit pattern as 4 little-endian bytes, as given: a caller that
+  /// may hold a NaN has already replaced it by [fp32NanBits].
   void _putUint32(int bits) {
     if (_pos + 4 <= _buf.length) {
       _bufData.setUint32(_pos, bits, Endian.little);
@@ -505,6 +515,10 @@ class Encoder {
   }
 
   void _putFloat64(double v) {
+    if (v != v) {
+      _putNan64();
+      return;
+    }
     if (_pos + 8 <= _buf.length) {
       _bufData.setFloat64(_pos, v, Endian.little);
       _pos += 8;
@@ -514,25 +528,33 @@ class Encoder {
     }
   }
 
+  /// Writes the canonical fp64 NaN — out of line, it is not on the hot path.
+  @pragma('vm:never-inline')
+  void _putNan64() {
+    _fscratch.setInt64(0, fp64NanBits, Endian.little);
+    _writeRaw(_fscratchBytes, 0, 8);
+  }
+
   /// Writes an IEEE-754 32-bit float (fixlen subtype fp32, CORELIB_PLAN §4.6).
+  /// Every NaN is written as the canonical one, `0x7FC00000`.
   void writeFp32(int id, double value) {
     _writeHeaderAndVarint(id, WireType.fixlen, (4 << 3) | FixlenType.fp32);
     _putFloat32(value);
   }
 
   /// Writes an fp32 field from its raw 32-bit IEEE-754 bit pattern (the low 32
-  /// bits of [bits]), bypassing the float widening that [writeFp32] performs.
+  /// bits of [bits]), with no `double` in between.
   ///
-  /// Use this when a value must survive **bit-for-bit** — notably a signaling
-  /// NaN, whose "is-quiet" bit a Dart `double` (64-bit) would set on the way in.
-  /// The corelib never inspects or normalizes a float (CORELIB_PLAN §4.6), so
-  /// the four bytes are emitted exactly as given.
+  /// The bits go out exactly as given, except for a NaN: like every other float
+  /// write, this one writes each NaN as the canonical `0x7FC00000`, whatever its
+  /// sign, kind or payload (CORELIB_PLAN §4.6).
   void writeFp32Bits(int id, int bits) {
     _writeHeaderAndVarint(id, WireType.fixlen, (4 << 3) | FixlenType.fp32);
-    _putUint32(bits & 0xFFFFFFFF);
+    _putUint32(isFp32NanBits(bits) ? fp32NanBits : bits & 0xFFFFFFFF);
   }
 
   /// Writes an IEEE-754 64-bit double (fixlen subtype fp64, CORELIB_PLAN §4.6).
+  /// Every NaN is written as the canonical one, `0x7FF8000000000000`.
   void writeFp64(int id, double value) {
     _writeHeaderAndVarint(id, WireType.fixlen, (8 << 3) | FixlenType.fp64);
     _putFloat64(value);
@@ -990,54 +1012,166 @@ class Encoder {
   /// [values], all of them when omitted: a single shared `fixlen_word`, then
   /// `count × 4` little-endian bytes. The word is present
   /// even when empty so an empty fp32 array stays distinct from an empty fp64
-  /// array on the wire.
+  /// array on the wire. Every NaN element is written as the canonical one,
+  /// `0x7FC00000`; every other element keeps its bits.
   void writeFp32Array(int id, List<double> values, [int? count]) {
     _writeHeader(id, WireType.arrayFixlen);
     final n = _countOf(count, values.length);
     _writeVarint(n);
     _writeVarint((4 << 3) | FixlenType.fp32);
-    // Bit-exact fast path: a Float32List already holds the raw 32-bit elements,
-    // so on a little-endian host its bytes are exactly the wire bytes — copy
-    // them straight out with no widening to a double, so a signaling NaN
-    // survives (§4.6). This is also faster than a per-element float write.
-    if (values is Float32List && Endian.host == Endian.little) {
-      _writeRaw(Uint8List.sublistView(values), 0, n * 4);
+    if (n >= _stageMin32 &&
+        values is Float32List &&
+        Endian.host == Endian.little) {
+      _putFloat32List(values, n);
       return;
     }
-    var p = _pos;
-    if (p + n * 4 <= _buf.length) {
+    var k = 0;
+    final p0 = _pos;
+    if (p0 + n * 4 <= _buf.length) {
       final bd = _bufData;
-      for (var k = 0; k < n; k++) {
-        bd.setFloat32(p, values[k], Endian.little);
-        p += 4;
+      var p = p0;
+      // Two copies of one loop: promoted to the concrete type, the load of an
+      // element is inlined instead of a call that returns a boxed `double`.
+      if (values is Float32List) {
+        for (; k < n; k++) {
+          final v = values[k];
+          if (v != v) break;
+          bd.setFloat32(p, v, Endian.little);
+          p += 4;
+        }
+      } else {
+        for (; k < n; k++) {
+          final v = values[k];
+          if (v != v) break;
+          bd.setFloat32(p, v, Endian.little);
+          p += 4;
+        }
       }
       _pos = p;
-    } else {
-      for (var k = 0; k < n; k++) {
-        _putFloat32(values[k]);
-      }
+    }
+    // What does not fit in one go, and everything from the first NaN on.
+    for (; k < n; k++) {
+      _putFloat32(values[k]);
     }
   }
 
   /// Writes an array of fp64 values (CORELIB_PLAN §4.8) — the first [count] of
-  /// [values], all of them when omitted.
+  /// [values], all of them when omitted. Every NaN element is written as the
+  /// canonical one, `0x7FF8000000000000`; every other element keeps its bits.
   void writeFp64Array(int id, List<double> values, [int? count]) {
     _writeHeader(id, WireType.arrayFixlen);
     final n = _countOf(count, values.length);
     _writeVarint(n);
     _writeVarint((8 << 3) | FixlenType.fp64);
-    var p = _pos;
-    if (p + n * 8 <= _buf.length) {
+    if (n >= _stageMin64 &&
+        values is Float64List &&
+        Endian.host == Endian.little) {
+      _putFloat64List(values, n);
+      return;
+    }
+    var k = 0;
+    final p0 = _pos;
+    if (p0 + n * 8 <= _buf.length) {
       final bd = _bufData;
-      for (var k = 0; k < n; k++) {
-        bd.setFloat64(p, values[k], Endian.little);
-        p += 8;
+      var p = p0;
+      if (values is Float64List) {
+        for (; k < n; k++) {
+          final v = values[k];
+          if (v != v) break;
+          bd.setFloat64(p, v, Endian.little);
+          p += 8;
+        }
+      } else {
+        for (; k < n; k++) {
+          final v = values[k];
+          if (v != v) break;
+          bd.setFloat64(p, v, Endian.little);
+          p += 8;
+        }
       }
       _pos = p;
-    } else {
-      for (var k = 0; k < n; k++) {
-        _putFloat64(values[k]);
-      }
+    }
+    // What does not fit in one go, and everything from the first NaN on.
+    for (; k < n; k++) {
+      _putFloat64(values[k]);
+    }
+  }
+
+  /// The fewest elements worth a block, measured in instructions.
+  ///
+  /// The element loop costs about twice as much per element in an AOT program
+  /// that passes a view of a typed list anywhere, for its plain lists too, while
+  /// a block costs about the same in both. The fp32 value is set for programs
+  /// with views, and costs the others little. The fp64 value is where a block
+  /// catches up in programs with plain lists only: an earlier one would cost
+  /// them more.
+  static const int _stageMin32 = 5;
+  static const int _stageMin64 = 12;
+
+  /// The elements of an fp32 array held in a `Float32List`, whose memory is the
+  /// wire form on a little-endian host but for the NaNs.
+  ///
+  /// An array that fits in one block and in the buffer is the common case and
+  /// has its own branch. Any other is written as a run of bytes, block by block
+  /// ([stageFp32]), so that a full buffer may end a block in the middle of an
+  /// element: the next block stages that element again and skips the bytes of it
+  /// that are already out.
+  void _putFloat32List(Float32List values, int n) {
+    final end = n * 4;
+    final p0 = _pos;
+    if (n <= fp32StageLen && p0 + end <= _buf.length) {
+      stageFp32(values, 0, n, _buf, p0, 0, end);
+      _pos = p0 + end;
+      return;
+    }
+    var at = 0;
+    while (at < end) {
+      if (_pos >= _buf.length) _makeRoom();
+      final p = _pos;
+      final buf = _buf;
+      final skip = at & 3;
+      var size = buf.length - p;
+      if (size > end - at) size = end - at;
+      if (size > stageBytes - skip) size = stageBytes - skip;
+      stageFp32(values, at >> 2, (skip + size + 3) >> 2, buf, p, skip, size);
+      _pos = p + size;
+      at += size;
+    }
+  }
+
+  /// The fp64 twin of [_putFloat32List].
+  void _putFloat64List(Float64List values, int n) {
+    final end = n * 8;
+    final p0 = _pos;
+    if (n <= fp64StageLen && p0 + end <= _buf.length) {
+      stageFp64(values, 0, n, _buf, p0, 0, end);
+      _pos = p0 + end;
+      return;
+    }
+    var at = 0;
+    while (at < end) {
+      if (_pos >= _buf.length) _makeRoom();
+      final p = _pos;
+      final buf = _buf;
+      final skip = at & 7;
+      var size = buf.length - p;
+      if (size > end - at) size = end - at;
+      if (size > stageBytes - skip) size = stageBytes - skip;
+      stageFp64(values, at >> 3, (skip + size + 7) >> 3, buf, p, skip, size);
+      _pos = p + size;
+      at += size;
+    }
+  }
+
+  /// Drains a full buffer, or reports that there is nowhere to drain it to.
+  @pragma('vm:never-inline')
+  void _makeRoom() {
+    _drain();
+    if (_pos >= _buf.length) {
+      throw const SofabException(
+        SofabError.bufferFull,
+        'output buffer full and no room after flush',
+      );
     }
   }
 
