@@ -337,7 +337,7 @@ void main() {
       final f64 = [for (var i = 0; i < n; i++) 0x3FF0000000000000 + i * 8191];
       check32(f32);
       check64(f64);
-      for (final at in const [0, 255, 256, 511, 512, 1023, 1024, n - 1]) {
+      for (final at in const [0, 127, 128, 511, 512, 1023, 1024, n - 1]) {
         check32([...f32]..[at] = 0x7F800001);
         check64([...f64]..[at] = 0x7FF0000000000001);
       }
@@ -347,6 +347,117 @@ void main() {
       f64[4] = 0xFFF0000000000000;
       check32(f32);
       check64(f64);
+    });
+
+    // An array longer than 2 KiB is scanned in place, 128 fp32 or 64 fp64
+    // elements at a time and in vectors that start on a 16-byte boundary. So the
+    // NaN goes to the edges of those steps in lists that start at every offset
+    // from such a boundary.
+    test('a single NaN in a long array at every alignment', () {
+      const at = [0, 1, 2, 3, 4, 62, 63, 64, 65, 66, 126, 127, 128, 129];
+      for (final n in const [255, 256, 257, 511, 512, 513, 514, 515, 540]) {
+        for (var skip = 0; skip < 4; skip++) {
+          final b32 = Uint32List(skip + n)..fillRange(0, skip + n, 0x3FC00000);
+          final b64 = Int64List(skip + n)
+            ..fillRange(0, skip + n, 0x3FF8000000000000);
+          final v32 = Float32List.sublistView(b32, skip);
+          final v64 = Float64List.sublistView(b64, skip);
+          final buf = Uint8List(n * 8 + 8);
+          final enc = sofab.Encoder.overBuffer(buf);
+          for (final k in {...at, for (final a in at) n - 1 - a}) {
+            b32[skip + k] = 0xFF800001;
+            b64[skip + k] = 0x7FF0000000000001;
+            enc
+              ..reset()
+              ..writeFp32Array(1, v32);
+            expect(
+              bytesToHex(enc.written),
+              _wire32(_arrayHead(n, 0x20), Uint32List.sublistView(b32, skip)),
+              reason: 'fp32, element $k of $n, offset $skip',
+            );
+            enc
+              ..reset()
+              ..writeFp64Array(1, v64);
+            expect(
+              bytesToHex(enc.written),
+              _wire64(_arrayHead(n, 0x41), Int64List.sublistView(b64, skip)),
+              reason: 'fp64, element $k of $n, offset $skip',
+            );
+            b32[skip + k] = 0x3FC00000;
+            b64[skip + k] = 0x3FF8000000000000;
+          }
+        }
+      }
+    });
+
+    test('a long array of infinities, of one sign and of both, and of floats '
+        'whose sum overflows', () {
+      for (final n in const [30, 700]) {
+        for (final (a32, b32, a64, b64) in const [
+          (0x7F800000, 0x7F800000, 0x7FF0000000000000, 0x7FF0000000000000),
+          (0x7F800000, 0xFF800000, 0x7FF0000000000000, 0xFFF0000000000000),
+          (0x7F7FFFFF, 0xFF7FFFFF, 0x7FEFFFFFFFFFFFFF, 0xFFEFFFFFFFFFFFFF),
+          (0x80000000, 0x80000001, 0x8000000000000000, 0x8000000000000001),
+        ]) {
+          final f32 = [for (var i = 0; i < n; i++) i & 16 == 0 ? a32 : b32];
+          final f64 = [for (var i = 0; i < n; i++) i & 16 == 0 ? a64 : b64];
+          check32(f32);
+          check64(f64);
+          check32(f32..[n - 2] = 0x7FBFFFFF);
+          check64(f64..[n - 2] = 0x7FF7FFFFFFFFFFFF);
+        }
+      }
+    });
+
+    test('an array so long that the steps of its scan grow', () {
+      // One bit of an int for each step of the scan: past 63 of them they are
+      // made longer.
+      const n = 16100;
+      final buf = Uint8List(n * 8 + 8);
+      final enc = sofab.Encoder.overBuffer(buf);
+      for (final len in const [4032, 4033, 8064, 8065, 16100]) {
+        for (final at in {0, 4031, 4032, 8063, 8064, len - 1}) {
+          final f32 = Uint32List(len)..fillRange(0, len, 0x3FC00000);
+          final f64 = Int64List(len)..fillRange(0, len, 0x3FF8000000000000);
+          if (at < len) f32[at] = f64[at] = -1;
+          enc
+            ..reset()
+            ..writeFp32Array(1, Float32List.sublistView(f32));
+          expect(
+            bytesToHex(enc.written),
+            _wire32(_arrayHead(len, 0x20), f32),
+            reason: 'fp32, element $at of $len',
+          );
+          enc
+            ..reset()
+            ..writeFp64Array(1, Float64List.sublistView(f64));
+          expect(
+            bytesToHex(enc.written),
+            _wire64(_arrayHead(len, 0x41), f64),
+            reason: 'fp64, element $at of $len',
+          );
+        }
+      }
+    });
+
+    test('a list that lies in the output buffer, ahead of the writer', () {
+      for (final n in const [40, 900]) {
+        final mem = Uint8List(n * 8 + 64);
+        final f32 = [for (var i = 0; i < n; i++) 0x3F800000 + i];
+        final f64 = [for (var i = 0; i < n; i++) 0x3FF0000000000000 + i];
+        for (var i = 5; i < n; i += 97) {
+          f32[i] = 0x7F800001;
+          f64[i] = 0x7FF0000000000001;
+        }
+        final enc = sofab.Encoder.overBuffer(mem);
+        Uint32List.view(mem.buffer, 16, n).setAll(0, f32);
+        enc.writeFp32Array(1, Float32List.view(mem.buffer, 16, n));
+        expect(bytesToHex(enc.written), _wire32(_arrayHead(n, 0x20), f32));
+        enc.reset();
+        Int64List.view(mem.buffer, 16, n).setAll(0, f64);
+        enc.writeFp64Array(1, Float64List.view(mem.buffer, 16, n));
+        expect(bytesToHex(enc.written), _wire64(_arrayHead(n, 0x41), f64));
+      }
     });
 
     test('an array after one that held a NaN', () {
