@@ -102,12 +102,14 @@ abstract class MessageVisitor {
   void onSigned(int id, int value) {}
   void onFp32(int id, double value) {}
 
-  /// Delivered for an fp32 field whose payload is a **NaN**, carrying the raw
-  /// 32-bit IEEE-754 bit pattern so a signaling NaN survives bit-for-bit — a
-  /// Dart `double` would quiet it (CORELIB_PLAN §4.6: never normalize). The
-  /// default widens to a `double` and forwards to [onFp32], so a consumer that
-  /// does not care about NaN bit patterns needs no change; override this to
-  /// capture the exact bits (and re-emit them with `Encoder.writeFp32Bits`).
+  /// Delivered for an fp32 field whose payload is a **NaN**, carrying the
+  /// 32-bit IEEE-754 bit pattern as received. The default widens to a `double`
+  /// and forwards to [onFp32], so most consumers need no change; override this
+  /// only to look at the bits, which a Dart `double` would not keep.
+  ///
+  /// The bits are for inspection: `NaN` is one value with one encoding
+  /// (CORELIB_PLAN §4.6), so every pattern is accepted here, and a re-encode
+  /// writes the canonical one whichever way the value is handed to the encoder.
   void onFp32Bits(int id, int bits) {
     final b = ByteData(4)..setUint32(0, bits, Endian.little);
     onFp32(id, b.getFloat32(0, Endian.little));
@@ -150,7 +152,8 @@ abstract class MessageVisitor {
   /// that word is INCOMPLETE: the field cannot be identified yet.
   ///
   /// The wire payload is copied into the destination's storage byte for byte,
-  /// so a signaling NaN survives (§4.6).
+  /// so a NaN element is held with the bits it was sent with. Writing it again
+  /// makes it the canonical one (§4.6).
   InlineFloat32Array? onFp32Array(int id, int count) => null;
 
   /// An fp64 array announcing [count] elements — see [onFp32Array].
@@ -417,11 +420,11 @@ final bool _hostIsLittleEndian = Endian.host == Endian.little;
 
 /// Fills [dst] with [count] fp32 elements from little-endian wire bytes in [src]
 /// starting at [srcStart], preserving each element's raw 32-bit pattern
-/// (CORELIB_PLAN §4.6 — a signaling NaN must not be quieted). On a little-endian
-/// host (every platform Dart targets) this is a single bulk byte copy: bit-exact
-/// *and* faster than a per-element float read. A big-endian host falls back to
-/// endian-swapping element reads — which cannot preserve an sNaN, but no such
-/// host exists in practice.
+/// (CORELIB_PLAN §4.6). On a little-endian host (every platform Dart targets)
+/// this is a single bulk byte copy: bit-exact *and* faster than a per-element
+/// float read. A big-endian host falls back to endian-swapping element reads,
+/// which may deliver a NaN with other bits than it was sent with. That is
+/// allowed (§6.5): any NaN will do.
 void _readFp32Array(
   InlineFloat32Array dst,
   Uint8List src,
@@ -1001,8 +1004,8 @@ class Decoder {
           final view = _fscratchData;
           final v = view.getFloat32(0, Endian.little);
           // Non-NaN widens to a double and back losslessly (hot path). A NaN can
-          // carry a payload/signaling bit the double would quiet, so re-read the
-          // raw wire bits and deliver those (§4.6: never normalize).
+          // carry a payload/signaling bit the double would lose, so re-read the
+          // wire bits and deliver those, which is what `onFp32Bits` is for.
           if (v.isNaN) {
             _vis!.onFp32Bits(_fieldId, view.getUint32(0, Endian.little));
           } else {
@@ -1388,8 +1391,8 @@ class _ContiguousDecoder {
           s[2] = buf[start + 2];
           s[3] = buf[start + 3];
           final v = _scratchData.getFloat32(0, Endian.little);
-          // A NaN goes out as raw bits so a signaling NaN's is-quiet bit is not
-          // set by widening to a double (§4.6).
+          // A NaN is delivered with the bits it was sent with, which widening
+          // to a double may change.
           if (v.isNaN) {
             vis.onFp32Bits(id, _scratchData.getUint32(0, Endian.little));
           } else {

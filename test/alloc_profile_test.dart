@@ -88,6 +88,8 @@ void main() {
     for (final shape in const [
       ['encode: blob ', ' B'],
       ['encode: utf8 string ', ' B'],
+      ['encode: fp32 array ', ' B'],
+      ['encode: fp64 array ', ' B'],
       ['decode: blob ', ' B, one-shot'],
       ['decode: blob ', ' B, streaming'],
       ['decode: fp64 array ', ' B, one-shot'],

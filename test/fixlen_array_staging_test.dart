@@ -48,9 +48,9 @@ void main() {
     }, timeout: const Timeout(Duration(minutes: 2)));
 
     // The one-shot path is the reference: same bytes, same elements, whatever
-    // the chunking. Staging in the result list must not change a single bit —
-    // including the payload bits of a signaling NaN (CORELIB_PLAN §4.6/§6.5),
-    // which no longer pass through a `double` conversion at all.
+    // the chunking. Staging in the result list must not change a single bit.
+    // That includes the bits of a NaN: any NaN would do there (CORELIB_PLAN
+    // §6.5), but the payload is copied, not converted, so they arrive as sent.
     for (final chunk in const [1, 3, 7, 8, 64]) {
       test('fp64 elements are bit-exact fed $chunk byte(s) at a time', () {
         final bits = <int>[

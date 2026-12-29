@@ -230,6 +230,16 @@ void _worker(SendPort out) {
       enc.reset();
       enc.writeUnsignedArray(1, ints);
     };
+    final floats = Float32List(n ~/ 4);
+    ops['encode: fp32 array $n B'] = () {
+      enc.reset();
+      enc.writeFp32Array(1, floats);
+    };
+    final doubles = Float64List(n ~/ 8);
+    ops['encode: fp64 array $n B'] = () {
+      enc.reset();
+      enc.writeFp64Array(1, doubles);
+    };
   }
 
   final typical = wire(encodeTypical);
@@ -451,6 +461,8 @@ Future<List<String>> _names() async {
       'encode: blob $n B',
       'encode: utf8 string $n B',
       'encode: u64 array ${n ~/ 8}',
+      'encode: fp32 array $n B',
+      'encode: fp64 array $n B',
     ],
     'decode: typical, one-shot',
     'decode: typical, streaming',

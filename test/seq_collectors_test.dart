@@ -264,12 +264,12 @@ void main() {
   });
 
   group('Float32MatrixSeq', () {
-    test('an fp32 row keeps a signaling NaN bit-for-bit', () {
-      final snan = Float32List(1);
-      Uint8List.sublistView(snan).setAll(0, [0x01, 0x00, 0xC0, 0x7F]);
+    test('an fp32 row holds a NaN, written as the canonical one', () {
+      final nan = Float32List(1);
+      Uint8List.sublistView(nan).setAll(0, [0x01, 0x00, 0x80, 0xFF]);
       final out = <sofab.InlineFloat32Array>[];
       final st = run(
-        (e) => e.writeFp32Array(0, snan),
+        (e) => e.writeFp32Array(0, nan),
         sofab.Float32MatrixSeq(
           out,
           -1,
@@ -279,10 +279,7 @@ void main() {
         ),
       );
       expect(st, sofab.DecodeStatus.complete);
-      expect(
-        Uint8List.sublistView(out[0].storage),
-        Uint8List.sublistView(snan),
-      );
+      expect(Uint8List.sublistView(out[0].storage), [0x00, 0x00, 0xC0, 0x7F]);
     });
 
     test('an fp64 row is not an fp32 array\'s element (§7.3)', () {

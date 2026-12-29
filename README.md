@@ -59,9 +59,9 @@ The public surface lives under the fixed `sofab` namespace; import it aliased.
 |-------------|--------------------------------|
 | Streaming output | `Encoder` writes into a fixed `Uint8List` and invokes a `FlushCallback` when it fills; the buffer can be smaller than the message and swapped mid-stream (`installBuffer`). `Encoder.overBuffer` takes the same caller buffer **without** a sink: it holds the whole message (`written`) or reports `BufferFull`. |
 | Streaming input | `Decoder.feed()` accepts any-size chunks; an explicit byte-state machine resumes across boundaries and returns the three-valued `DecodeStatus` — no finalize step. |
-| Zero unnecessary copies | Flush hands out a `Uint8List.sublistView` of the live buffer; a payload is written once, straight into the destination its reader supplied — an `Inline…` wrapper the visitor hands back at the field header — and a string transcoded on encode goes into the output buffer rather than through one of its own. Nothing is delivered afterwards: the destination already holds the field. |
-| No allocation on the hot path | Header/varint/array writes go straight to the caller's buffer; every decoded payload goes straight into the caller's destination; `Encoder.reset()` reuses buffer + encoder across messages; a decoded `fp32`/`fp64` scalar stages in a reusable per-decoder slot, and an open sequence costs no object at all. |
-| Small, predictable footprint | Codec state is one nesting-depth run (`MAX_DEPTH` by default; an `Encoder` takes a smaller `depth:`) plus an 8-byte landing zone per side, sized in the constructor and never grown; no reflection, no codegen at runtime. |
+| Zero unnecessary copies | Flush hands out a `Uint8List.sublistView` of the live buffer; a payload is written once, straight into the destination its reader supplied — an `Inline…` wrapper the visitor hands back at the field header — and a string transcoded on encode goes into the output buffer rather than through one of its own. The one exception is a longer float array on encode, which passes through a fixed block (next row). Nothing is delivered afterwards: the destination already holds the field. |
+| No allocation on the hot path | Header/varint/array writes go straight to the caller's buffer, a longer float array by way of one fixed 2 KiB block in which it is checked for NaNs; every decoded payload goes straight into the caller's destination; `Encoder.reset()` reuses buffer + encoder across messages; a decoded `fp32`/`fp64` scalar stages in a reusable per-decoder slot, and an open sequence costs no object at all. |
+| Small, predictable footprint | Codec state is one nesting-depth run (`MAX_DEPTH` by default; an `Encoder` takes a smaller `depth:`) plus an 8-byte landing zone per side, sized in the constructor and never grown, and one 2 KiB float block per isolate; no reflection, no codegen at runtime. |
 | Type safety | Typed `write*` methods and a typed `MessageVisitor`; `SofabException` carries a `SofabError` code, `Decoder` reports `DecodeStatus`. |
 | Cross-language compatibility | Validated against the shared `assets/test_vectors.json` for encode, decode, chunked, skip and roundtrip. |
 
@@ -132,13 +132,13 @@ entered through `onSequenceStart` (return a visitor, `this` for a flat one, or
 `null` to skip it). Every default is "not interested": scalars are ignored,
 everything else is skipped.
 
-Dart's only floating type is `double`, so an `fp32` **NaN** arrives as raw bits:
-`onFp32Bits(id, bits)` carries the 32-bit IEEE-754 pattern, and its default
-widens to `onFp32`. Re-emit those bits with `Encoder.writeFp32Bits` — widening
-quiets a signaling NaN, and the wire bytes must round-trip unchanged
-(CORELIB_PLAN §6.5). An `fp32` **array** needs nothing extra: it is decoded into
-an `InlineFloat32Array`, whose `Float32List` storage holds the raw bits, and
-`writeFp32Array(id, a.storage, a.length)` re-emits them verbatim.
+**NaN has one encoding.** Every float round-trips bit for bit except a NaN. The
+encoder writes every NaN, whatever its sign, kind or payload, as `0x7FC00000`
+(`fp32`) or `0x7FF8000000000000` (`fp64`): a scalar and each array element,
+through every writer, `writeFp32Bits` included (CORELIB_PLAN §4.6, §6.5). The
+decoder accepts every NaN pattern. An `fp32` NaN scalar arrives at
+`onFp32Bits(id, bits)` with the 32-bit pattern as received, and its default
+widens to `onFp32`, so a visitor that only wants the value overrides nothing.
 
 ### Sequences: lazy framing
 
@@ -428,7 +428,10 @@ and both are caller-owned. The library owns neither, on either decode surface.
   landing zone; a `Decoder` holds a `MAX_DEPTH`-entry parse stack and its own 8-byte
   landing zone. None of them grows, and none of them is sized by anything on the
   wire. An open sequence costs no object at all, and an `fp32`/`fp64` scalar
-  stages in that landing zone rather than in a per-field buffer.
+  stages in that landing zone rather than in a per-field buffer. Beside them
+  there is one 2 KiB block per isolate, created by the first float array long
+  enough to use it and shared by every encoder, in which such arrays are checked
+  for NaNs.
 - **The typed-data handles the language forces, in full.** Dart's bulk-copy and
   float primitives take a view object rather than a pointer and a length, so the
   codec allocates these — each a fixed-size wrapper over memory *you* own, whose

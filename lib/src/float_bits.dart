@@ -2,7 +2,8 @@ import 'dart:typed_data';
 
 // Bit-pattern equality for float arrays, for the generated layer. Sparse
 // omission (MESSAGE_SPEC §2, §5.1) writes a field only when it differs from
-// its declared default, and floats round-trip bit for bit (CORELIB_PLAN §4.6):
+// its declared default, and every float but a NaN round-trips bit for bit
+// (CORELIB_PLAN §4.6):
 // `[-0.0, 1.5]` is NOT the default `[0.0, 1.5]`. `elementsEqual` cannot say so
 // for floats, because `==` on `double` is IEEE equality (`-0.0 == 0.0`,
 // `NaN != NaN`). The comparison is the same for every schema, so it is written
@@ -42,9 +43,11 @@ final Int64List _i64 = _f64.buffer.asInt64List();
 ///   `Float32List` against a `Float64List`) compares the 64-bit pattern of the
 ///   `double` each element holds. For an fp32 value held as a double that is the
 ///   widened pattern, which distinguishes everything an fp32 can hold except
-///   the quiet bit of a signaling NaN, which the widening may set. The fp32
-///   signaling-NaN raw-bytes path (CORELIB_PLAN §6.5) is separate and does not
-///   go through here.
+///   the quiet bit of a signaling NaN, which the widening may set.
+///
+/// The comparison is on the bits a list holds, not on what the encoder would
+/// write for them: two NaNs with different payloads differ here, although both
+/// go out as the canonical NaN (CORELIB_PLAN §4.6).
 bool floatBitsEqual(List<double> a, List<double> b, {int? length}) {
   final n = length ?? a.length;
   RangeError.checkValueInInterval(n, 0, a.length, 'length');
