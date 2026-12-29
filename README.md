@@ -60,7 +60,7 @@ The public surface lives under the fixed `sofab` namespace; import it aliased.
 | Streaming output | `Encoder` writes into a fixed `Uint8List` and invokes a `FlushCallback` when it fills; the buffer can be smaller than the message and swapped mid-stream (`installBuffer`). `Encoder.overBuffer` takes the same caller buffer **without** a sink: it holds the whole message (`written`) or reports `BufferFull`. |
 | Streaming input | `Decoder.feed()` accepts any-size chunks; an explicit byte-state machine resumes across boundaries and returns the three-valued `DecodeStatus` — no finalize step. |
 | Zero unnecessary copies | Flush hands out a `Uint8List.sublistView` of the live buffer; a payload is written once, straight into the destination its reader supplied — an `Inline…` wrapper the visitor hands back at the field header — and a string transcoded on encode goes into the output buffer rather than through one of its own. The one exception is a longer float array on encode, which passes through a fixed block (next row). Nothing is delivered afterwards: the destination already holds the field. |
-| No allocation on the hot path | Header/varint/array writes go straight to the caller's buffer, a longer float array by way of one fixed 2 KiB block in which it is checked for NaNs; every decoded payload goes straight into the caller's destination; `Encoder.reset()` reuses buffer + encoder across messages; a decoded `fp32`/`fp64` scalar stages in a reusable per-decoder slot, and an open sequence costs no object at all. |
+| No allocation on the hot path | Header/varint/array writes go straight to the caller's buffer, a float array of 8 (`fp64`: 12) elements to 2 KiB by way of one fixed block in which it is checked for NaNs; every decoded payload goes straight into the caller's destination; `Encoder.reset()` reuses buffer + encoder across messages; a decoded `fp32`/`fp64` scalar stages in a reusable per-decoder slot, and an open sequence costs no object at all. |
 | Small, predictable footprint | Codec state is one nesting-depth run (`MAX_DEPTH` by default; an `Encoder` takes a smaller `depth:`) plus an 8-byte landing zone per side, sized in the constructor and never grown, and one 2 KiB float block per isolate; no reflection, no codegen at runtime. |
 | Type safety | Typed `write*` methods and a typed `MessageVisitor`; `SofabException` carries a `SofabError` code, `Decoder` reports `DecodeStatus`. |
 | Cross-language compatibility | Validated against the shared `assets/test_vectors.json` for encode, decode, chunked, skip and roundtrip. |
@@ -430,8 +430,8 @@ and both are caller-owned. The library owns neither, on either decode surface.
   wire. An open sequence costs no object at all, and an `fp32`/`fp64` scalar
   stages in that landing zone rather than in a per-field buffer. Beside them
   there is one 2 KiB block per isolate, created by the first float array long
-  enough to use it and shared by every encoder, in which such arrays are checked
-  for NaNs.
+  enough to use it and shared by every encoder, in which arrays of up to 2 KiB
+  are checked for NaNs. A longer one is checked where it lies.
 - **The typed-data handles the language forces, in full.** Dart's bulk-copy and
   float primitives take a view object rather than a pointer and a length, so the
   codec allocates these — each a fixed-size wrapper over memory *you* own, whose
@@ -444,6 +444,7 @@ and both are caller-owned. The library owns neither, on either decode surface.
   | `String.codeUnits` | once per non-ASCII `writeString` |
   | `ByteData.sublistView` of a fed chunk | at most once per `feed`, and only for a chunk carrying integer-array elements |
   | `Uint8List.view` of an `InlineFloat32Array`/`InlineFloat64Array`'s storage (`byteView`) | once per destination storage, kept by the destination — so never again for one reused across messages |
+  | `Uint8List.view` and `Float32x4List.view`/`Float64x2List.view` of a `Float32List`/`Float64List` you encode | once per array longer than 2 KiB, or longer than the room left in the output buffer |
   | `ByteData.view` of the input buffer | once per `Decoder.decode` that reads an array |
 
   `bench/alloc_profile.dart` measures what is left, and

@@ -1097,81 +1097,119 @@ class Encoder {
     }
   }
 
-  /// The fewest elements worth a block, measured in instructions.
+  /// The fewest elements worth a block, measured in time.
   ///
-  /// The element loop costs about twice as much per element in an AOT program
-  /// that passes a view of a typed list anywhere, for its plain lists too, while
-  /// a block costs about the same in both. The fp32 value is set for programs
-  /// with views, and costs the others little. The fp64 value is where a block
-  /// catches up in programs with plain lists only: an earlier one would cost
-  /// them more.
-  static const int _stageMin32 = 5;
+  /// An AOT program that passes a view of typed data anywhere stores a float
+  /// through a call and not inline, for its plain lists too, and there the element
+  /// loop costs several times as much per element. A block costs about the same in
+  /// both. The values are close to where a block catches up in programs with
+  /// views, which leaves the others a small loss below some 40 elements.
+  static const int _stageMin32 = 8;
   static const int _stageMin64 = 12;
 
   /// The elements of an fp32 array held in a `Float32List`, whose memory is the
   /// wire form on a little-endian host but for the NaNs.
   ///
-  /// An array that fits in one block and in the buffer is the common case and
-  /// has its own branch. Any other is written as a run of bytes, block by block
-  /// ([stageFp32]), so that a full buffer may end a block in the middle of an
-  /// element: the next block stages that element again and skips the bytes of it
-  /// that are already out.
+  /// A short array that fits in the buffer goes by way of the block
+  /// ([stageFp32]). Any other is scanned where it lies and, without a NaN,
+  /// copied as it is.
   void _putFloat32List(Float32List values, int n) {
-    final end = n * 4;
-    final p0 = _pos;
-    if (n <= fp32StageLen && p0 + end <= _buf.length) {
-      stageFp32(values, 0, n, _buf, p0, 0, end);
-      _pos = p0 + end;
+    final p = _pos;
+    final size = n * 4;
+    if (size <= stageBytes && p + size <= _buf.length) {
+      stageFp32(values, n, _buf, p);
+      _pos = p + size;
       return;
     }
-    var at = 0;
-    while (at < end) {
-      if (_pos >= _buf.length) _makeRoom();
+    final bytes = Uint8List.view(values.buffer, values.offsetInBytes, size);
+    final blocks = fp32NanBlocks(values, n);
+    if (blocks == 0) {
+      _writeRaw(bytes, 0, size);
+    } else {
+      _putFloat32Repaired(values, bytes, n, blocks);
+    }
+  }
+
+  /// Writes an fp32 array that holds a NaN in one of [blocks]: the elements
+  /// between these blocks as they are, and those in them copied and then repaired
+  /// in the copy, up to 512 bytes at a time. There, an element that is split over
+  /// two buffers goes out on its own.
+  @pragma('vm:never-inline')
+  void _putFloat32Repaired(
+    Float32List values,
+    Uint8List bytes,
+    int n,
+    int blocks,
+  ) {
+    var k = 0;
+    while (k < n) {
+      final clean = fp32CleanEnd(blocks, n, k);
+      if (clean > k) {
+        _writeRaw(bytes, k * 4, clean * 4);
+        k = clean;
+        continue;
+      }
       final p = _pos;
-      final buf = _buf;
-      final skip = at & 3;
-      var size = buf.length - p;
-      if (size > end - at) size = end - at;
-      if (size > stageBytes - skip) size = stageBytes - skip;
-      stageFp32(values, at >> 2, (skip + size + 3) >> 2, buf, p, skip, size);
-      _pos = p + size;
-      at += size;
+      var m = (_buf.length - p) >> 2;
+      if (m > 128) m = 128;
+      if (m > n - k) m = n - k;
+      if (m == 0) {
+        _putFloat32(values[k++]);
+        continue;
+      }
+      _buf.setRange(p, p + m * 4, bytes, k * 4);
+      repairFp32At(_buf, p, m);
+      _pos = p + m * 4;
+      k += m;
     }
   }
 
   /// The fp64 twin of [_putFloat32List].
   void _putFloat64List(Float64List values, int n) {
-    final end = n * 8;
-    final p0 = _pos;
-    if (n <= fp64StageLen && p0 + end <= _buf.length) {
-      stageFp64(values, 0, n, _buf, p0, 0, end);
-      _pos = p0 + end;
+    final p = _pos;
+    final size = n * 8;
+    if (size <= stageBytes && p + size <= _buf.length) {
+      stageFp64(values, n, _buf, p);
+      _pos = p + size;
       return;
     }
-    var at = 0;
-    while (at < end) {
-      if (_pos >= _buf.length) _makeRoom();
-      final p = _pos;
-      final buf = _buf;
-      final skip = at & 7;
-      var size = buf.length - p;
-      if (size > end - at) size = end - at;
-      if (size > stageBytes - skip) size = stageBytes - skip;
-      stageFp64(values, at >> 3, (skip + size + 7) >> 3, buf, p, skip, size);
-      _pos = p + size;
-      at += size;
+    final bytes = Uint8List.view(values.buffer, values.offsetInBytes, size);
+    final blocks = fp64NanBlocks(values, n);
+    if (blocks == 0) {
+      _writeRaw(bytes, 0, size);
+    } else {
+      _putFloat64Repaired(values, bytes, n, blocks);
     }
   }
 
-  /// Drains a full buffer, or reports that there is nowhere to drain it to.
+  /// The fp64 twin of [_putFloat32Repaired].
   @pragma('vm:never-inline')
-  void _makeRoom() {
-    _drain();
-    if (_pos >= _buf.length) {
-      throw const SofabException(
-        SofabError.bufferFull,
-        'output buffer full and no room after flush',
-      );
+  void _putFloat64Repaired(
+    Float64List values,
+    Uint8List bytes,
+    int n,
+    int blocks,
+  ) {
+    var k = 0;
+    while (k < n) {
+      final clean = fp64CleanEnd(blocks, n, k);
+      if (clean > k) {
+        _writeRaw(bytes, k * 8, clean * 8);
+        k = clean;
+        continue;
+      }
+      final p = _pos;
+      var m = (_buf.length - p) >> 3;
+      if (m > 64) m = 64;
+      if (m > n - k) m = n - k;
+      if (m == 0) {
+        _putFloat64(values[k++]);
+        continue;
+      }
+      _buf.setRange(p, p + m * 8, bytes, k * 8);
+      repairFp64At(_buf, p, m);
+      _pos = p + m * 8;
+      k += m;
     }
   }
 
