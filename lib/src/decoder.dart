@@ -32,8 +32,8 @@ class _LimitExceeded implements Exception {
 /// **One call per field**, made at the field's header — before any payload byte
 /// is consumed:
 ///
-/// * a **scalar** arrives as its value: [onUnsigned], [onSigned], [onFp32] (or
-///   [onFp32Bits] for a NaN), [onFp64]. A varint has to be read to be stepped
+/// * a **scalar** arrives as its value: [onUnsigned], [onSigned], [onFp32],
+///   [onFp64]. A varint has to be read to be stepped
 ///   over, so delivering it costs nothing a skip would not; a scalar the
 ///   visitor does not want is simply ignored.
 /// * an **aggregate** — [onString], [onBlob], [onUnsignedArray],
@@ -100,21 +100,10 @@ abstract class MessageVisitor {
 
   void onUnsigned(int id, int value) {}
   void onSigned(int id, int value) {}
+
+  /// An `fp32` scalar. Any NaN on the wire arrives as a NaN; its sign and payload
+  /// carry no meaning (CORELIB_PLAN §4.6) and are not preserved.
   void onFp32(int id, double value) {}
-
-  /// Delivered for an fp32 field whose payload is a **NaN**, carrying the
-  /// 32-bit IEEE-754 bit pattern as received. The default widens to a `double`
-  /// and forwards to [onFp32], so most consumers need no change; override this
-  /// only to look at the bits, which a Dart `double` would not keep.
-  ///
-  /// The bits are for inspection: `NaN` is one value with one encoding
-  /// (CORELIB_PLAN §4.6), so every pattern is accepted here, and a re-encode
-  /// writes the canonical one whichever way the value is handed to the encoder.
-  void onFp32Bits(int id, int bits) {
-    final b = ByteData(4)..setUint32(0, bits, Endian.little);
-    onFp32(id, b.getFloat32(0, Endian.little));
-  }
-
   void onFp64(int id, double value) {}
 
   /// A `string` field announcing [length] UTF-8 bytes. Return the destination
@@ -1000,19 +989,8 @@ class Decoder {
     if (!_read) return true;
     switch (_fixSubtype) {
       case FixlenType.fp32:
-        {
-          final view = _fscratchData;
-          final v = view.getFloat32(0, Endian.little);
-          // Non-NaN widens to a double and back losslessly (hot path). A NaN can
-          // carry a payload/signaling bit the double would lose, so re-read the
-          // wire bits and deliver those, which is what `onFp32Bits` is for.
-          if (v.isNaN) {
-            _vis!.onFp32Bits(_fieldId, view.getUint32(0, Endian.little));
-          } else {
-            _vis!.onFp32(_fieldId, v);
-          }
-          return true;
-        }
+        _vis!.onFp32(_fieldId, _fscratchData.getFloat32(0, Endian.little));
+        return true;
       case FixlenType.fp64:
         _vis!.onFp64(_fieldId, _fscratchData.getFloat64(0, Endian.little));
         return true;
@@ -1390,14 +1368,7 @@ class _ContiguousDecoder {
           s[1] = buf[start + 1];
           s[2] = buf[start + 2];
           s[3] = buf[start + 3];
-          final v = _scratchData.getFloat32(0, Endian.little);
-          // A NaN is delivered with the bits it was sent with, which widening
-          // to a double may change.
-          if (v.isNaN) {
-            vis.onFp32Bits(id, _scratchData.getUint32(0, Endian.little));
-          } else {
-            vis.onFp32(id, v);
-          }
+          vis.onFp32(id, _scratchData.getFloat32(0, Endian.little));
           break;
         }
       case FixlenType.fp64:

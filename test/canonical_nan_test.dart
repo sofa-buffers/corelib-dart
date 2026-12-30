@@ -154,20 +154,15 @@ Map<String, List<double>> _holders64(Float64List v) => {
 /// Collects what a message delivers and can write it out again.
 class _Echo extends sofab.MessageVisitor {
   final List<double> f32 = [], f64 = [];
-  final List<int> f32Bits = [];
   sofab.InlineFloat32Array? a32;
   sofab.InlineFloat64Array? a64;
 
   @override
   void onFp32(int id, double v) => f32.add(v);
   @override
-  void onFp32Bits(int id, int bits) {
-    f32Bits.add(bits);
-    super.onFp32Bits(id, bits); // the default bridge, to onFp32
-  }
-
-  @override
   void onFp64(int id, double v) => f64.add(v);
+  @override
+  sofab.MessageVisitor? onSequenceStart(int id) => this;
   @override
   sofab.InlineFloat32Array? onFp32Array(int id, int count) =>
       a32 = sofab.InlineFloat32Array(count);
@@ -217,7 +212,6 @@ void main() {
       test('fp32 $name', () {
         final want = _wire32(_head32, [_nan32]);
         expect(_encode((e) => e.writeFp32(1, _f32([bits])[0])), want);
-        expect(_encode((e) => e.writeFp32Bits(1, bits)), want);
       });
     });
 
@@ -238,22 +232,10 @@ void main() {
       }
     });
 
-    test('writeFp32Bits looks at the low 32 bits only', () {
-      expect(
-        _encode((e) => e.writeFp32Bits(1, 0x12345678FF800001)),
-        _wire32(_head32, [_nan32]),
-      );
-      expect(
-        _encode((e) => e.writeFp32Bits(1, 0x7FFFFFFF3FC00000)),
-        _wire32(_head32, [0x3FC00000]),
-      );
-    });
-
     test('every other float keeps its bits', () {
       for (final bits in _exact32) {
         final want = _wire32(_head32, [bits]);
         expect(_encode((e) => e.writeFp32(1, _f32([bits])[0])), want);
-        expect(_encode((e) => e.writeFp32Bits(1, bits)), want);
       }
       for (final bits in _exact64) {
         expect(
@@ -556,14 +538,20 @@ void main() {
 
   // Hand-built wire bytes: the encoder can no longer produce these patterns.
   group('decode, then re-encode', () {
+    test('an fp32 NaN inside a sequence (Crucible F-0031)', () {
+      _decodeBothWays(hexToBytes('5602200100807f07a606560707c60c07ce0c07'), (
+        v,
+      ) {
+        expect(v.f32.single.isNaN, isTrue);
+      });
+    });
+
     _nans32.forEach((name, bits) {
       test('fp32 $name', () {
         _decodeBothWays([..._head32, ..._le32(bits)], (v) {
           expect(v.f32.single.isNaN, isTrue);
-          expect(v.f32Bits.single, bits, reason: 'the bits as received');
           final want = _wire32(_head32, [_nan32]);
           expect(_encode((e) => e.writeFp32(1, v.f32.single)), want);
-          expect(_encode((e) => e.writeFp32Bits(1, v.f32Bits.single)), want);
         });
         final elems = [0x80000000, bits, 0x7F800000];
         _decodeBothWays(

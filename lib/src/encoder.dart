@@ -542,17 +542,6 @@ class Encoder {
     _putFloat32(value);
   }
 
-  /// Writes an fp32 field from its raw 32-bit IEEE-754 bit pattern (the low 32
-  /// bits of [bits]), with no `double` in between.
-  ///
-  /// The bits go out exactly as given, except for a NaN: like every other float
-  /// write, this one writes each NaN as the canonical `0x7FC00000`, whatever its
-  /// sign, kind or payload (CORELIB_PLAN §4.6).
-  void writeFp32Bits(int id, int bits) {
-    _writeHeaderAndVarint(id, WireType.fixlen, (4 << 3) | FixlenType.fp32);
-    _putUint32(isFp32NanBits(bits) ? fp32NanBits : bits & 0xFFFFFFFF);
-  }
-
   /// Writes an IEEE-754 64-bit double (fixlen subtype fp64, CORELIB_PLAN §4.6).
   /// Every NaN is written as the canonical one, `0x7FF8000000000000`.
   void writeFp64(int id, double value) {

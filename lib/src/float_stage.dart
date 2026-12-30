@@ -26,11 +26,6 @@ const int fp32NanBits = 0x7FC00000;
 /// Not `double.nan`: that is `0.0 / 0.0`, whose sign bit is set on x86.
 const int fp64NanBits = 0x7FF8000000000000;
 
-/// Whether the 32-bit pattern [bits] is a NaN: an all-ones exponent and a
-/// mantissa that is not zero, whatever the sign.
-@pragma('vm:prefer-inline')
-bool isFp32NanBits(int bits) => (bits & 0x7FFFFFFF) > 0x7F800000;
-
 /// The size of the block, and how many elements of either width it holds: a
 /// multiple of the sixteen (eight for fp64) that one step of the scan covers.
 const int stageBytes = 2048;
