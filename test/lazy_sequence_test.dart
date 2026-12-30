@@ -131,7 +131,6 @@ void main() {
       'writeSigned': (e) => e.writeSigned(0, -42),
       'writeBool': (e) => e.writeBool(0, true),
       'writeFp32': (e) => e.writeFp32(0, 1.5),
-      'writeFp32Bits': (e) => e.writeFp32Bits(0, 0x7F800001),
       'writeFp64': (e) => e.writeFp64(0, 2.5),
       'writeString (ASCII fast path)': (e) => e.writeString(0, 'ada'),
       'writeString (strict transcode)': (e) => e.writeString(0, 'adaé€'),

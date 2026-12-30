@@ -134,11 +134,8 @@ everything else is skipped.
 
 **NaN has one encoding.** Every float round-trips bit for bit except a NaN. The
 encoder writes every NaN, whatever its sign, kind or payload, as `0x7FC00000`
-(`fp32`) or `0x7FF8000000000000` (`fp64`): a scalar and each array element,
-through every writer, `writeFp32Bits` included (CORELIB_PLAN §4.6, §6.5). The
-decoder accepts every NaN pattern. An `fp32` NaN scalar arrives at
-`onFp32Bits(id, bits)` with the 32-bit pattern as received, and its default
-widens to `onFp32`, so a visitor that only wants the value overrides nothing.
+(`fp32`) or `0x7FF8000000000000` (`fp64`): a scalar and each array element
+(CORELIB_PLAN §4.6). The decoder accepts every NaN pattern and delivers a NaN.
 
 ### Sequences: lazy framing
 
