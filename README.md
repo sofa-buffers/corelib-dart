@@ -317,7 +317,7 @@ sofab.StringSeq(out, /*cap*/ -1, /*emax*/ -1,
   their constructors, and there is no library-owned buffer for a field cut by a chunk
   boundary. One 2 KiB block per isolate is shared by all encoders for float arrays.
 - **The collectors allocate** on behalf of generated code: they grow the list as its elements
-  arrive. That a sparse array does not grow in quadratic time is not tested.
+  arrive.
 - **NaN** is always written as `0x7FC00000` (`fp32`) or `0x7FF8000000000000` (`fp64`). Its
   sign and payload are lost.
 
@@ -346,6 +346,8 @@ The tests include the shared conformance vectors from
 [`assets/test_vectors.json`](assets/test_vectors.json); the run prints how many vectors and
 checks it executed. The file is copied from `corelib-c-cpp`; a daily job checks that the copy
 is current. CI requires more than 90 % line coverage.
+
+Big-endian machines are not tested: Dart does not support any.
 
 ## Benchmarks
 
